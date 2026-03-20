@@ -1,92 +1,139 @@
-# autoresearch
+# autoresearch-colab (T4 Free Tier)
 
-![teaser](progress.png)
+Run Karpathy-style autoresearch on **Google Colab Free** with a **T4 (16GB)** GPU.
 
-*One day, frontier AI research used to be done by meat computers in between eating, sleeping, having other fun, and synchronizing once in a while using sound wave interconnect in the ritual of "group meeting". That era is long gone. Research is now entirely the domain of autonomous swarms of AI agents running across compute cluster megastructures in the skies. The agents claim that we are now in the 10,205th generation of the code base, in any case no one could tell if that's right or wrong as the "code" is now a self-modifying binary that has grown beyond human comprehension. This repo is the story of how it all began. -@karpathy, March 2026*.
+## Files in this fork
 
-The idea: give an AI agent a small but real LLM training setup and let it experiment autonomously overnight. It modifies the code, trains for 5 minutes, checks if the result improved, keeps or discards, and repeats. You wake up in the morning to a log of experiments and (hopefully) a better model. The training code here is a simplified single-GPU implementation of [nanochat](https://github.com/karpathy/nanochat). The core idea is that you're not touching any of the Python files like you normally would as a researcher. Instead, you are programming the `program.md` Markdown files that provide context to the AI agents and set up your autonomous research org. The default `program.md` in this repo is intentionally kept as a bare bones baseline, though it's obvious how one would iterate on it over time to find the "research org code" that achieves the fastest research progress, how you'd add more agents to the mix, etc. A bit more context on this project is here in this [tweet](https://x.com/karpathy/status/2029701092347630069).
+- `prepare.py` — data + tokenizer prep (one-time)
+- `train.py` — 5-minute training run
+- `program.md` — autonomous experiment loop instructions
+- `llm_providers.py` — provider abstraction for local/API LLMs
+- `autoresearch_loop.py` — autonomous propose/train/eval/accept-revert loop
+- `scripts/colab_autoresearch.sh` — optional Colab helper script
+- `analysis.ipynb` — notebook artifact in this fork
 
-## How it works
+## Run free on Colab T4
 
-The repo is deliberately kept small and only really has three files that matter:
+### 0) What is free (cost expectations)
 
-- **`prepare.py`** — fixed constants, one-time data prep (downloads training data, trains a BPE tokenizer), and runtime utilities (dataloader, evaluation). Not modified.
-- **`train.py`** — the single file the agent edits. Contains the full GPT model, optimizer (Muon + AdamW), and training loop. Everything is fair game: architecture, hyperparameters, optimizer, batch size, etc. **This file is edited and iterated on by the agent**.
-- **`program.md`** — baseline instructions for one agent. Point your agent here and let it go. **This file is edited and iterated on by the human**.
+- **Colab compute**: **$0** on free tier (quota and GPU availability apply).
+- **This repo’s train flow (`prepare.py`/`train.py`)**: **$0** beyond Colab quota.
+- **API-based coding agents/providers**: only free if your provider/free-tier covers usage.
 
-By design, training runs for a **fixed 5-minute time budget** (wall clock, excluding startup/compilation), regardless of the details of your compute. The metric is **val_bpb** (validation bits per byte) — lower is better, and vocab-size-independent so architectural changes are fairly compared.
+### 1) Start Colab with GPU
 
-If you are new to neural networks, this ["Dummy's Guide"](https://x.com/hooeem/status/2030720614752039185) looks pretty good for a lot more context.
-
-## Quick start
-
-**Requirements:** A single NVIDIA GPU (tested on H100), Python 3.10+, [uv](https://docs.astral.sh/uv/).
+1. Open a new notebook in Google Colab.
+2. `Runtime -> Change runtime type -> GPU` (T4 if available).
+3. Verify GPU:
 
 ```bash
+!nvidia-smi
+```
 
-# 1. Install uv project manager (if you don't already have it)
+### 2) Minimal quickstart (manual training)
+
+Run this in one Colab cell (replace repo URL):
+
+```bash
+%%bash
+set -euo pipefail
+
+REPO_URL="https://github.com/<you>/autoresearch-colab.git"
+WORKDIR="/content/autoresearch-colab"
+
+git clone "$REPO_URL" "$WORKDIR"
+cd "$WORKDIR"
+
+# install uv
 curl -LsSf https://astral.sh/uv/install.sh | sh
+export PATH="$HOME/.local/bin:$PATH"
 
-# 2. Install dependencies
+# deps + one-time prep + single 5-min run
 uv sync
-
-# 3. Download data and train tokenizer (one-time, ~2 min)
 uv run prepare.py
-
-# 4. Manually run a single training experiment (~5 min)
 uv run train.py
 ```
 
-If the above commands all work ok, your setup is working and you can go into autonomous research mode.
+### 3) Autonomous research loop (propose → train 5 min → eval → accept/revert)
 
-## Running the agent
+Use the built-in loop with provider abstraction:
 
-Simply spin up your Claude/Codex or whatever you want in this repo (and disable all permissions), then you can prompt something like:
+```bash
+%%bash
+set -euo pipefail
+cd /content/autoresearch-colab
+export PATH="$HOME/.local/bin:$PATH"
 
-```
-Hi have a look at program.md and let's kick off a new experiment! let's do the setup first.
-```
+# Free/local default path on Colab GPU
+export AUTORESEARCH_PROVIDER=local_hf
+export AUTORESEARCH_MODEL=Qwen/Qwen2.5-Coder-1.5B-Instruct
 
-The `program.md` file is essentially a super lightweight "skill".
-
-## Project structure
-
-```
-prepare.py      — constants, data prep + runtime utilities (do not modify)
-train.py        — model, optimizer, training loop (agent modifies this)
-program.md      — agent instructions
-pyproject.toml  — dependencies
+uv run autoresearch_loop.py --iterations 12
 ```
 
-## Design choices
+What it does each iteration:
+1. asks provider to propose a `train.py` change,
+2. commits proposal,
+3. runs `uv run train.py` (fixed 5-minute budget),
+4. parses `val_bpb` + memory,
+5. keeps the commit if improved, otherwise hard-resets to previous commit.
 
-- **Single file to modify.** The agent only touches `train.py`. This keeps the scope manageable and diffs reviewable.
-- **Fixed time budget.** Training always runs for exactly 5 minutes, regardless of your specific platform. This means you can expect approx 12 experiments/hour and approx 100 experiments while you sleep. There are two upsides of this design decision. First, this makes experiments directly comparable regardless of what the agent changes (model size, batch size, architecture, etc). Second, this means that autoresearch will find the most optimal model for your platform in that time budget. The downside is that your runs (and results) become not comparable to other people running on other compute platforms.
-- **Self-contained.** No external dependencies beyond PyTorch and a few small packages. No distributed training, no complex configs. One GPU, one file, one metric.
+It appends experiment logs to `results.tsv` (left untracked by design).
 
-## Platform support
+## Required env vars and provider options
 
-This code currently requires that you have a single NVIDIA GPU. In principle it is quite possible to support CPU, MPS and other platforms but this would also bloat the code. I'm not 100% sure that I want to take this on personally right now. People can reference (or have their agents reference) the full/parent nanochat repository that has wider platform support and shows the various solutions (e.g. a Flash Attention 3 kernels fallback implementation, generic device support, autodetection, etc.), feel free to create forks or discussions for other platforms and I'm happy to link to them here in the README in some new notable forks section or etc.
+For `prepare.py` + `train.py`: **no env vars required**.
 
-Seeing as there seems to be a lot of interest in tinkering with autoresearch on much smaller compute platforms than an H100, a few extra words. If you're going to try running autoresearch on smaller computers (Macbooks etc.), I'd recommend one of the forks below. On top of this, here are some recommendations for how to tune the defaults for much smaller models for aspiring forks:
+Provider env vars are only needed if you use `llm_providers.py` (or an external coding agent):
 
-1. To get half-decent results I'd use a dataset with a lot less entropy, e.g. this [TinyStories dataset](https://huggingface.co/datasets/karpathy/tinystories-gpt4-clean). These are GPT-4 generated short stories. Because the data is a lot narrower in scope, you will see reasonable results with a lot smaller models (if you try to sample from them after training).
-2. You might experiment with decreasing `vocab_size`, e.g. from 8192 down to 4096, 2048, 1024, or even - simply byte-level tokenizer with 256 possibly bytes after utf-8 encoding.
-3. In `prepare.py`, you'll want to lower `MAX_SEQ_LEN` a lot, depending on the computer even down to 256 etc. As you lower `MAX_SEQ_LEN`, you may want to experiment with increasing `DEVICE_BATCH_SIZE` in `train.py` slightly to compensate. The number of tokens per fwd/bwd pass is the product of these two.
-4. Also in `prepare.py`, you'll want to decrease `EVAL_TOKENS` so that your validation loss is evaluated on a lot less data.
-5. In `train.py`, the primary single knob that controls model complexity is the `DEPTH` (default 8, here). A lot of variables are just functions of this, so e.g. lower it down to e.g. 4.
-6. You'll want to most likely use `WINDOW_PATTERN` of just "L", because "SSSL" uses alternating banded attention pattern that may be very inefficient for you. Try it.
-7. You'll want to lower `TOTAL_BATCH_SIZE` a lot, but keep it powers of 2, e.g. down to `2**14` (~16K) or so even, hard to tell.
+### Provider: `local_hf` (default, free/local inference)
 
-I think these would be the reasonable hyperparameters to play with. Ask your favorite coding agent for help and copy paste them this guide, as well as the full source code.
+- `AUTORESEARCH_PROVIDER=local_hf` (default)
+- Optional:
+  - `AUTORESEARCH_MODEL` (default: `Qwen/Qwen2.5-Coder-1.5B-Instruct`)
+  - `AUTORESEARCH_MAX_NEW_TOKENS` (default: `4096`)
+  - `AUTORESEARCH_TEMPERATURE` (default: `0.2`)
 
-## Notable forks
+### Provider: `openai_compatible`
 
-- [miolini/autoresearch-macos](https://github.com/miolini/autoresearch-macos) (MacOS)
-- [trevin-creator/autoresearch-mlx](https://github.com/trevin-creator/autoresearch-mlx) (MacOS)
-- [jsegov/autoresearch-win-rtx](https://github.com/jsegov/autoresearch-win-rtx) (Windows)
-- [andyluo7/autoresearch](https://github.com/andyluo7/autoresearch) (AMD)
+- `AUTORESEARCH_PROVIDER=openai_compatible`
+- `AUTORESEARCH_MODEL=<model-id>`
+- `AUTORESEARCH_API_KEY=<key>` **or** `OPENAI_API_KEY=<key>`
+- Optional:
+  - `AUTORESEARCH_BASE_URL` (default: `https://openrouter.ai/api/v1`)
+  - `AUTORESEARCH_MAX_NEW_TOKENS`
+  - `AUTORESEARCH_TEMPERATURE`
 
-## License
+Example:
 
-MIT
+```python
+import os
+os.environ["AUTORESEARCH_PROVIDER"] = "openai_compatible"
+os.environ["AUTORESEARCH_MODEL"] = "openai/gpt-4.1-mini"
+os.environ["AUTORESEARCH_API_KEY"] = "<your-key>"
+# os.environ["AUTORESEARCH_BASE_URL"] = "https://openrouter.ai/api/v1"
+```
+
+## Limitations on Colab Free T4
+
+- Session/runtime can disconnect anytime.
+- Free GPU availability is not guaranteed.
+- Files under `/content` are ephemeral unless you sync to Drive/Git.
+- T4 is much slower/smaller than H100; expect fewer experiments/hour.
+
+## Troubleshooting
+
+- **No GPU detected (`torch.cuda.is_available() == False`)**
+  - Ensure GPU runtime is enabled, then restart runtime and rerun install.
+- **`uv: command not found`**
+  - Re-run: `export PATH="$HOME/.local/bin:$PATH"` in the same session.
+- **CUDA OOM**
+  - Reduce model/batch settings in `train.py` and retry.
+- **Kernel/package weirdness after reconnect**
+  - Restart runtime and rerun `uv sync`.
+- **Lost progress after disconnect**
+  - Commit/push frequently or sync logs/checkpoints to Drive.
+
+## Optional helper script
+
+This fork includes `scripts/colab_autoresearch.sh` with `setup`, `check`, `train-once`, `loop`, and Drive sync helpers. If you use it, review defaults (`REPO_URL`, paths, branch) before running.
