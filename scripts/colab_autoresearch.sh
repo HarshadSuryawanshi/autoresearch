@@ -48,6 +48,20 @@ setup() {
   cd "$PROJECT_DIR"
   python -m pip install -U pip wheel setuptools
 
+  # Ensure core deps needed at import-time are present.
+  # rustbpe occasionally flakes on pip in ephemeral Colab runtimes; try a fallback source install.
+  if ! python - <<'PY'
+import importlib.util, sys
+sys.exit(0 if importlib.util.find_spec("rustbpe") else 1)
+PY
+  then
+    log "Installing rustbpe (pip wheel/source)"
+    if ! python -m pip install rustbpe; then
+      log "rustbpe pip install failed; trying GitHub source fallback"
+      python -m pip install "git+https://github.com/karpathy/rustbpe.git" || true
+    fi
+  fi
+
   if [[ -f requirements.txt ]]; then
     # Prefer smaller installs first; free tier starts faster.
     python -m pip install -r requirements.txt
@@ -55,6 +69,12 @@ setup() {
 
   # Optional extras commonly useful in research loops.
   python -m pip install -U pyyaml psutil tqdm
+
+  # Final warning only; don't hard-fail setup for transient package index issues.
+  python - <<'PY'
+import importlib.util
+print("rustbpe available:", bool(importlib.util.find_spec("rustbpe")))
+PY
 
   mkdir -p checkpoints logs data
 
